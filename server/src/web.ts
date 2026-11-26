@@ -35,14 +35,15 @@ export async function registerWeb(app: FastifyInstance) {
     serve: false,
   })
   // 主页面：GET / 与 /index.html。HTML 必须 no-cache（每次回源校验），否则部署切换后
-  // 浏览器可能拿着旧 HTML 去引已经被新构建替换掉的 assets 文件名
+  // 浏览器可能拿着旧 HTML 去引已经被新构建替换掉的 assets 文件名。
+  // cacheControl:false 关掉 send 库自带的 public, max-age=0，它会把我们设的头覆盖掉
   app.get('/', async (_req, reply) => {
     reply.header('Cache-Control', 'no-cache')
-    return reply.sendFile('index.html')
+    return reply.sendFile('index.html', { cacheControl: false })
   })
   app.get('/index.html', async (_req, reply) => {
     reply.header('Cache-Control', 'no-cache')
-    return reply.sendFile('index.html')
+    return reply.sendFile('index.html', { cacheControl: false })
   })
   // assets/ 下的构建产物（带 contenthash，可以放心缓存）；sendFile 相对 root，所以要补 assets/ 前缀
   app.get('/assets/*', async (req, reply) => {

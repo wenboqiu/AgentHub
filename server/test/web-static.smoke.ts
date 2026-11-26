@@ -27,6 +27,8 @@ const check = async (desc: string, expect: number, fn: () => Promise<{ statusCod
 }
 
 await check('GET / 出首页', 200, () => app.inject({ method: 'GET', url: '/' }))
+const homeRes = await app.inject({ method: 'GET', url: '/' })
+if (homeRes.headers['cache-control'] !== 'no-cache') { fail++; console.log(`FAIL 首页 Cache-Control: ${homeRes.headers['cache-control']}（期望 no-cache）`) } else console.log('ok 首页 Cache-Control: no-cache')
 await check('GET /index.html 出首页', 200, () => app.inject({ method: 'GET', url: '/index.html' }))
 await check('GET /assets/xxx 免鉴权（404 说明放行但文件不存在）', 404, () => app.inject({ method: 'GET', url: '/assets/nope.js' }))
 await check('GET /auth/me 这类真实接口仍要鉴权', 401, () => app.inject({ method: 'GET', url: '/auth/me' }))
