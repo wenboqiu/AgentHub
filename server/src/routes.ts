@@ -1788,7 +1788,8 @@ export function registerRoutes(app: FastifyInstance, pool: pg.Pool, opts: RouteO
     return { messages: q.img === 'refs' ? stripInlineImages(id, messages) : messages, approvals, run, activity }
   })
 
-  /** 消息里的内联 base64 图换成按需路径；非 data: 的引用（豆包对象等）原样保留 */
+  /** 消息里的内联 base64 图换成按需路径；?v= 带内容指纹，指纹不变前端缓存就命中
+   *  （历史整表重插后消息 id 会变，路径跟着变，但指纹不变——别把 id 当缓存键） */
   function stripInlineImages(sessionId: string, messages: Message[]): Message[] {
     return messages.map(m => {
       if (!Array.isArray(m.images)) return m
@@ -1796,10 +1797,19 @@ export function registerRoutes(app: FastifyInstance, pool: pg.Pool, opts: RouteO
       const images = m.images.map((src, k) => {
         if (typeof src !== 'string' || !src.startsWith('data:image/')) return src
         changed = true
-        return `/sessions/${encodeURIComponent(sessionId)}/messages/${m.id}/images/${k}`
+        return `/sessions/${encodeURIComponent(sessionId)}/messages/${m.id}/images/${k}?v=${imageFingerprint(src)}`
       })
       return changed ? { ...m, images } : m
     })
+  }
+
+  /** 图片内容指纹：4MB 的串全扫太浪费，按长度 + 采样 djb2（头尾必采）足够区分内容变化 */
+  function imageFingerprint(dataUrl: string): string {
+    let h = dataUrl.length >>> 0
+    const step = Math.max(1, Math.floor(dataUrl.length / 512))
+    for (let i = 0; i < dataUrl.length; i += step) h = Math.imul(h ^ dataUrl.charCodeAt(i), 16777619) >>> 0
+    h = Math.imul(h ^ dataUrl.charCodeAt(dataUrl.length - 1), 16777619) >>> 0
+    return `${dataUrl.length.toString(36)}${h.toString(36)}`
   }
 
   // 按需拉消息大图：列表响应里只有引用路径，图正文在这单独取（带 Cache-Control，重复打开不重新下载）

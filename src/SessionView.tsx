@@ -71,6 +71,17 @@ export { isPendingSession, sendBlockReason, isStuckRunning, STALE_RUNNING_MS } f
 
 const NOT_FOUND_GRACE_MS = 5000;
 
+/**
+ * 每个会话每次运行只自动从电脑端拉一次最新记录。
+ * 以前是组件 ref：手机上点返回列表组件卸载、标记就丢了，再点进同一个会话又全量同步一遍
+ * （电脑端重读 transcript 上传、服务端整表重插、图片缓存跟着失效），来回切换就会「刷新很久」。
+ */
+const autoSynced = new Set<string>();
+
+/** 最近看过的会话消息快照：切回来先秒出旧内容，后台再拉最新（stale-while-revalidate） */
+const messageCache = new Map<string, { messages: Message[]; run: Run | null; activity: RunActivity | null }>();
+const MESSAGE_CACHE_MAX = 30;
+
 /** 豆包消息正文里单独成行的「[图片]」是图片位（第 k 个对应 images[k]）；其余相邻行合并成文字段，连续的图并排 */
 type DoubaoPart = { kind: "text"; text: string } | { kind: "images"; slots: number[] };
 function doubaoParts(text: string): DoubaoPart[] {
@@ -182,28 +193,36 @@ export default function SessionView({ sessionId, session, localMachine, onSwitch
   const reload = () => syncRef.current?.reload();
   useEffect(() => {
     if (!id) return;
-    setMessages([]);
-    setRun(null);
-    setActivity(null);
-    setLoading(true);
     setErr("");
     setImages([]); // 附件不跟着串到别的会话
     stick.current = true; // 切换会话后重新跟随底部
+    // 缓存里有上次的快照就先渲染出来（不转圈），reload 在后台刷新
+    const cached = messageCache.get(id);
+    setMessages(cached ? cached.messages : []);
+    setRun(cached ? cached.run : null);
+    setActivity(cached ? cached.activity : null);
+    setLoading(!cached);
     const sync = syncSession(api, id, bus, (data) => {
       setMessages(data.messages);
       setRun(data.run);
       setActivity(data.activity);
+      // 快照留底：切走再切回来不用重转圈；超上限淘汰最早的
+      messageCache.delete(id);
+      messageCache.set(id, data);
+      if (messageCache.size > MESSAGE_CACHE_MAX) {
+        const oldest = messageCache.keys().next().value;
+        if (oldest !== undefined) messageCache.delete(oldest);
+      }
     }, (e) => setErr(e instanceof Error ? e.message : String(e)), () => setLoading(false));
     syncRef.current = sync;
     void sync.reload();
     return () => { sync.dispose(); syncRef.current = null; };
   }, [api, bus, id]);
 
-  // 打开详情页时自动从电脑上拉一次最新记录（服务端存的可能是旧的）；每个会话只自动拉一次
+  // 打开详情页时自动从电脑上拉一次最新记录（服务端存的可能是旧的）；每个会话每次运行只拉一次
   // WorkBuddy 只读不聊，但 transcript 在电脑上，历史照样能拉
   const online = !!session && agents.includes(session.machine);
   const [syncing, setSyncing] = useState(false);
-  const autoLoaded = useRef("");
   const isDoubao = session?.agent === "doubao";
   // 豆包：正文只在它自己的窗口里（日志和 IndexedDB 都没有），只能读界面。
   // 每 3 秒抓一次虚拟列表里当前挂着的消息（一次读约 0.7 秒，别把 UIA 走太频）；
@@ -228,8 +247,8 @@ export default function SessionView({ sessionId, session, localMachine, onSwitch
   }, [id, isDoubao]);
   useEffect(() => {
     // 豆包没有可拉的历史（服务端直接 409），内容靠上面的窗口抓取，别在这里白跑一次
-    if (!id || !online || isDoubao || isPendingSession(id) || autoLoaded.current === id) return;
-    autoLoaded.current = id;
+    if (!id || !online || isDoubao || isPendingSession(id) || autoSynced.has(id)) return;
+    autoSynced.add(id);
     let gone = false;
     setSyncing(true);
     api
