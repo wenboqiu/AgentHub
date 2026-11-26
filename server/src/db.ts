@@ -1017,6 +1017,14 @@ export async function listMessages(pool: pg.Pool, userId: number, sessionId: str
   return r.rows.map(toMessage)
 }
 
+/** 按需取单条消息里的第 k 张内联图（消息列表已把 base64 换成引用路径，图片正文走这条单独拉） */
+export async function getMessageImage(pool: pg.Pool, userId: number, sessionId: string, messageId: number, index: number): Promise<string | null> {
+  const r = await pool.query<{ images?: string[] | null }>('SELECT images FROM messages WHERE user_id = $1 AND session_id = $2 AND id = $3', [userId, sessionId, messageId])
+  const imgs = r.rows[0]?.images
+  const url = Array.isArray(imgs) ? imgs[index] : undefined
+  return typeof url === 'string' && url.startsWith('data:') ? url : null
+}
+
 export async function createApproval(pool: pg.Pool, userId: number, id: string, runId: string, sessionId: string, tool: string, detail: string, canAllow = true): Promise<Approval> {
   // userInput 的 detail 是 questions 的 JSON，放宽上限才能让 UI 渲染完整选项
   const r = await pool.query<ApprovalRow>(

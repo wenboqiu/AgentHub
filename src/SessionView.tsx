@@ -21,6 +21,7 @@ import { formatElapsed, liveLabel, listenLabel, runElapsed, runSummary } from ".
 import Markdown from "./Markdown";
 import FilePreview from "./FilePreview";
 import DoubaoImage from "./DoubaoImage";
+import SessionImage from "./SessionImage";
 import { parseQuestions } from "./lib/questions";
 
 const STATE_LABEL: Record<string, string> = {
@@ -634,7 +635,7 @@ export default function SessionView({ sessionId, session, localMachine, onSwitch
                     tool / system 行还是原文，终端输出里的符号不能被当成格式 */}
                 {m.role === "user" || m.role === "assistant" ? <Markdown text={m.text} lenient={session.agent === "codex"} onFile={openFile} /> : m.text}
                 {count > 1 && <span className="msg-repeat" title={`同一条连续出现了 ${count} 次（旧版本重复记录），已折叠`}>×{count}</span>}
-                {m.images?.map((src, i) => <img key={i} className="msg-image" src={src} alt={`消息图片 ${i + 1}`} onClick={() => setPreview(src)} />)}
+                {m.images?.map((src, i) => <SessionImage key={i} src={src} api={api} onPreview={setPreview} />)}
               </div>
               <time className="msg-time" dateTime={m.createdAt} title={fullAt(m.createdAt)}>{clockAt(m.createdAt)}</time>
               {m.role==="assistant" && <MessageActions message={m} api={api}

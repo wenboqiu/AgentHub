@@ -501,8 +501,15 @@ export class Api {
 
   // 远程控制
   controlStatus = () => this.call<{ agents: string[] }>("GET", "/control/status");
+  /** img=refs：内联 base64 大图换成按需路径，会话打开不再等几 MB 下载完 */
   messages = (sessionId: string) =>
-    this.call<{ messages: Message[]; approvals: Approval[]; run: Run | null; activity?: RunActivity | null }>("GET", `/sessions/${encodeURIComponent(sessionId)}/messages?limit=200`);
+    this.call<{ messages: Message[]; approvals: Approval[]; run: Run | null; activity?: RunActivity | null }>("GET", `/sessions/${encodeURIComponent(sessionId)}/messages?limit=200&img=refs`);
+  /** 按需拉一张消息图片（引用路径来自 messages 的 images 字段），转成 objectURL 给 <img> 用 */
+  messageImage = async (path: string): Promise<string> => {
+    const res = await fetch(this.url + path, { headers: { Authorization: `Bearer ${this.token}` } });
+    if (!res.ok) throw new Error(`图片加载失败 ${res.status}`);
+    return URL.createObjectURL(await res.blob());
+  };
   /** 基于已有会话新开：fork = 带上下文分叉，fresh = 同目录从零开始。返回临时会话 id */
   spawn = (sessionId: string, mode: "fork" | "fresh", text: string, messageId?: number) =>
     this.call<{ runId: string; sessionId: string }>("POST", `/sessions/${encodeURIComponent(sessionId)}/spawn`, { mode, text, ...(messageId === undefined ? {} : {messageId}) });

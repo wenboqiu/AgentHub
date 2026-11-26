@@ -31,6 +31,7 @@ import {
   getRun,
   getSession,
   getMessage,
+  getMessageImage,
   rateMessage,
   nativeKey,
   type MessageMeta,
@@ -1776,14 +1777,42 @@ export function registerRoutes(app: FastifyInstance, pool: pg.Pool, opts: RouteO
 
   app.get('/sessions/:id/messages', async (req, reply) => {
     const id = (req.params as { id: string }).id
-    const q = req.query as { limit?: string }
+    const q = req.query as { limit?: string; img?: string }
     const limit = Math.min(Math.max(Number.parseInt(q.limit ?? '100', 10) || 100, 1), 200)
     // 会话不属于当前账号一律 404（不泄露别人的数据是否存在）
     if (!(await getSession(pool, req.userId, id))) return reply.code(404).send({ error: '会话不存在' })
     const [messages, approvals, run] = await Promise.all([listMessages(pool, req.userId, id, limit), pendingApprovals(pool, req.userId, id), latestRun(pool, req.userId, id)])
     // 正在跑的话把最近一次「正在做什么」一起带上（内存态，没赶上就没有）
     const activity = run && (run.status === 'running' || run.status === 'queued') ? liveActivity.get(run.id) ?? null : null
-    return { messages, approvals, run, activity }
+    // 新客户端带 img=refs：内联 base64 大图换成按需 URL，列表响应不再背几 MB 的图（弱网下会话要等十几秒才出）
+    return { messages: q.img === 'refs' ? stripInlineImages(id, messages) : messages, approvals, run, activity }
+  })
+
+  /** 消息里的内联 base64 图换成按需路径；非 data: 的引用（豆包对象等）原样保留 */
+  function stripInlineImages(sessionId: string, messages: Message[]): Message[] {
+    return messages.map(m => {
+      if (!Array.isArray(m.images)) return m
+      let changed = false
+      const images = m.images.map((src, k) => {
+        if (typeof src !== 'string' || !src.startsWith('data:image/')) return src
+        changed = true
+        return `/sessions/${encodeURIComponent(sessionId)}/messages/${m.id}/images/${k}`
+      })
+      return changed ? { ...m, images } : m
+    })
+  }
+
+  // 按需拉消息大图：列表响应里只有引用路径，图正文在这单独取（带 Cache-Control，重复打开不重新下载）
+  app.get('/sessions/:id/messages/:mid/images/:k', async (req, reply) => {
+    const { id, mid, k } = req.params as { id: string; mid: string; k: string }
+    const msgId = Number.parseInt(mid, 10)
+    const index = Number.parseInt(k, 10)
+    if (!Number.isInteger(msgId) || msgId <= 0 || !Number.isInteger(index) || index < 0) return reply.code(404).send({ error: '图片不存在' })
+    const dataUrl = await getMessageImage(pool, req.userId, id, msgId, index)
+    const m = dataUrl ? /^data:([^;,]+);base64,([\s\S]*)$/.exec(dataUrl) : null
+    if (!m) return reply.code(404).send({ error: '图片不存在' })
+    reply.header('Content-Type', m[1]).header('Cache-Control', 'private, max-age=86400')
+    return reply.send(Buffer.from(m[2], 'base64'))
   })
 
   app.post('/sessions/:id/messages', { bodyLimit: MESSAGE_BODY_LIMIT }, async (req, reply) => {
