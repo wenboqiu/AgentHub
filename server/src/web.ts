@@ -34,11 +34,14 @@ export async function registerWeb(app: FastifyInstance) {
     // index.html 由显式路由提供，避免 / 匹配两次
     serve: false,
   })
-  // 主页面：GET / 与 /index.html
+  // 主页面：GET / 与 /index.html。HTML 必须 no-cache（每次回源校验），否则部署切换后
+  // 浏览器可能拿着旧 HTML 去引已经被新构建替换掉的 assets 文件名
   app.get('/', async (_req, reply) => {
+    reply.header('Cache-Control', 'no-cache')
     return reply.sendFile('index.html')
   })
   app.get('/index.html', async (_req, reply) => {
+    reply.header('Cache-Control', 'no-cache')
     return reply.sendFile('index.html')
   })
   // assets/ 下的构建产物（带 contenthash，可以放心缓存）；sendFile 相对 root，所以要补 assets/ 前缀
