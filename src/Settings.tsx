@@ -9,7 +9,7 @@ import Icon from "./Icon";
 import AvatarSettings from "./AvatarSettings";
 import AgentAvatar from "./AgentAvatar";
 import { AGENT_LABEL } from "./lib/agents";
-import { desktop, isAndroid, isDesktop, native, saveConfig, type CollectorInfo, type Config, type HooksStatus, type RemoteInfo } from "./lib/platform";
+import { desktop, isAndroid, isDesktop, isWeb, native, saveConfig, type CollectorInfo, type Config, type HooksStatus, type RemoteInfo } from "./lib/platform";
 import { t, useLang, setLang, LANG_LABEL, type Lang } from "./lib/i18n";
 
 export const DEFAULT_SERVER = "https://agenthub.wondergarden.top";
@@ -122,7 +122,7 @@ export default function Settings({ cfg, api, notice, onClose, onSaved }: Props) 
   const [machines, setMachines] = useState<Machine[] | null>(null);
 
   // 登录表单（regMode=true 时同一张页面切换成邀请码注册）
-  const [server, setServer] = useState(cfg.serverUrl || DEFAULT_SERVER);
+  const [server, setServer] = useState(isWeb ? window.location.origin : (cfg.serverUrl || DEFAULT_SERVER));
   const [email, setEmail] = useState(cfg.email ?? "");
   const [password, setPassword] = useState("");
   const [regMode, setRegMode] = useState(false);
@@ -398,7 +398,12 @@ export default function Settings({ cfg, api, notice, onClose, onSaved }: Props) 
           >
             <label>
               {t("服务器地址")}
-              <input value={server} onChange={(e) => setServer(e.target.value)} placeholder={DEFAULT_SERVER} autoCapitalize="off" autoCorrect="off" />
+              {isWeb ? (
+                /* 网页版与 API 同源，地址固定为当前域名，不给改 */
+                <input value={window.location.origin} readOnly aria-readonly="true" />
+              ) : (
+                <input value={server} onChange={(e) => setServer(e.target.value)} placeholder={DEFAULT_SERVER} autoCapitalize="off" autoCorrect="off" />
+              )}
             </label>
             {regMode && (
               <label>

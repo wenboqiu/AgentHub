@@ -62,12 +62,14 @@ declare global {
 
 export const isAndroid = /Android/i.test(navigator.userAgent);
 export const isDesktop = !isAndroid && "__TAURI_INTERNALS__" in window;
+/** 浏览器直开（服务端托管的 Web 版）：前端与 API 同源，服务器地址锁定为当前域名 */
+export const isWeb = !isDesktop && !isAndroid && /^https?:$/.test(window.location.protocol);
 export const native = (): NativeBridge | undefined => window.AgentHubNative;
 
 const LS_KEY = "agenthub.config";
 // 浏览器（http/https 页面）访问时默认同源：服务端托管 Web 前端后，打开即用，不用填服务端地址。
 // Android WebView 的 origin 不是 http/https，维持留空走手动填写。
-const webOrigin = !isDesktop && /^https?:$/.test(window.location.protocol) ? window.location.origin : "";
+const webOrigin = isWeb ? window.location.origin : "";
 const defaults: Config = { serverUrl: webOrigin, token: "", machine: "", notifyDesktop: true, email: "", deniedRoots: [], remoteEnabled: true, graphMode: true, zcodeAutoApprove: "low", hookRemoteApprove: false, hookRemoteAllow: false };
 
 /**
@@ -95,7 +97,9 @@ export async function loadConfig(): Promise<Config> {
   if (isDesktop) return migrateGraphMode({ ...defaults, ...(await invoke<Config>("get_config")) });
   try {
     const { controlToken: _legacy, ...saved } = JSON.parse(localStorage.getItem(LS_KEY) ?? "{}"); // 旧版的控制密钥丢掉
-    return migrateGraphMode({ ...defaults, ...saved });
+    // 网页版与 API 同源：忽略存储里的旧地址，永远指向当前域名
+    const c = migrateGraphMode({ ...defaults, ...saved });
+    return isWeb ? { ...c, serverUrl: window.location.origin } : c;
   } catch {
     return defaults;
   }
