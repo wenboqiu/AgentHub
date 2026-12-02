@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 const POLL: Duration = Duration::from_secs(2);
-/// mtime 在这个窗口内的文件才算「还活着」：更早的视为已结束，重扫时跳过不读
+/// mtime 在这个窗口内的未跟踪文件才算「新出现的」：更早的视为已结束，扫描时不收编
 const RECENT: Duration = Duration::from_secs(24 * 3600);
 /// 每 N 轮做一次全量重扫（N×POLL）。日期目录按会话创建日归档，续聊只往老目录里的文件追加，
 /// 轻扫只看最近几天的目录会漏掉还在用的老会话；重扫补上这块，新会话仍由轻扫即时发现。
@@ -227,9 +227,20 @@ fn all_session_dirs(root: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// 目录集合里的 rollout 文件，只保留 RECENT 窗口内改过的
-fn rollouts_in(dirs: &[PathBuf], now: SystemTime) -> Vec<PathBuf> {
-    let mut files = Vec::new();
+/// 目录集合里的 rollout 文件。收编条件（满足其一）：
+/// - 已跟踪：一直在跟（read_new_lines 按偏移增量读，没新内容时开销可忽略）；
+/// - mtime 在 RECENT 窗口内的未跟踪文件；
+/// - adopt_all（启动首轮全量收编）。
+/// 不能只看 mtime：新版 Codex Desktop（0.171.0-alpha.13.2 起）往 rollout 追加内容
+/// 不更新修改时间（LastWriteTime 冻结在创建时刻），进行中的长会话会被误判成已结束，
+/// 之后状态、标题、摘要全部停止上报。
+fn rollouts_in(
+    dirs: &[PathBuf],
+    files: &HashMap<PathBuf, FileState>,
+    now: SystemTime,
+    adopt_all: bool,
+) -> Vec<PathBuf> {
+    let mut out = Vec::new();
     for dir in dirs {
         let Ok(rd) = std::fs::read_dir(dir) else { continue };
         for e in rd.flatten() {
@@ -238,27 +249,35 @@ fn rollouts_in(dirs: &[PathBuf], now: SystemTime) -> Vec<PathBuf> {
             if !(name.starts_with("rollout-") && name.ends_with(".jsonl")) {
                 continue;
             }
+            if files.contains_key(&p) {
+                out.push(p);
+                continue;
+            }
             let fresh = e
                 .metadata()
                 .and_then(|m| m.modified())
                 .map(|t| now.duration_since(t).map(|d| d < RECENT).unwrap_or(true))
                 .unwrap_or(false);
-            if fresh {
-                files.push(p);
+            if fresh || adopt_all {
+                out.push(p);
             }
         }
     }
-    files
+    out
 }
 
 /// 轻扫：最近三天的日期目录。新会话都落在这三个目录里，每轮都扫，保证即时发现
-fn recent_rollouts(root: &Path) -> Vec<PathBuf> {
-    rollouts_in(&session_dirs(root, 3), SystemTime::now())
+fn recent_rollouts(root: &Path, files: &HashMap<PathBuf, FileState>) -> Vec<PathBuf> {
+    rollouts_in(&session_dirs(root, 3), files, SystemTime::now(), false)
 }
 
 /// 重扫：全部日期目录。老会话复活（续聊）时文件还在老目录里，只有走到这里才能被重新发现
-fn all_rollouts(root: &Path) -> Vec<PathBuf> {
-    rollouts_in(&all_session_dirs(root), SystemTime::now())
+fn all_rollouts(
+    root: &Path,
+    files: &HashMap<PathBuf, FileState>,
+    adopt_all: bool,
+) -> Vec<PathBuf> {
+    rollouts_in(&all_session_dirs(root), files, SystemTime::now(), adopt_all)
 }
 
 /// 文件名 rollout-<时间>-<uuid>.jsonl 里取 uuid（后 36 个字符），仅在没读到 session_meta 时兜底
@@ -300,11 +319,13 @@ pub fn spawn(fwd: Forwarder) {
             tick = tick.wrapping_add(1);
             let names = root.parent().and_then(|p| std::fs::read_to_string(p.join("session_index.jsonl")).ok())
                 .map(|s| crate::reconcile::titles(&s)).unwrap_or_default();
-            // 重扫轮直接用全量结果替换轻扫结果（全量是轻扫的超集），已跟踪文件的 offset 在 map 里不会丢
-            let paths = if tick == 1 || tick % RESCAN_TICKS == 0 {
-                all_rollouts(&root)
+            // 重扫轮直接用全量结果替换轻扫结果（全量是轻扫的超集），已跟踪文件的 offset 在 map 里不会丢。
+            // 启动首轮全量收编：mtime 被新版 Codex Desktop 冻结的老文件也要跟上来
+            let adopt_all = tick == 1;
+            let paths = if adopt_all || tick % RESCAN_TICKS == 0 {
+                all_rollouts(&root, &files, adopt_all)
             } else {
-                recent_rollouts(&root)
+                recent_rollouts(&root, &files)
             };
             for path in paths {
                 let first = !files.contains_key(&path);
@@ -503,14 +524,46 @@ mod tests {
         f.set_modified(SystemTime::now() - Duration::from_secs(3 * 86400)).unwrap();
         drop(f);
 
-        let recent = recent_rollouts(&root);
+        let recent = recent_rollouts(&root, &HashMap::new());
         assert!(recent.contains(&fresh_new), "轻扫要看到新目录里的文件");
         assert!(!recent.contains(&fresh_old), "轻扫看不到老目录——轻扫本来就不负责这里");
 
-        let all = all_rollouts(&root);
+        let all = all_rollouts(&root, &HashMap::new(), false);
         assert!(all.contains(&fresh_new));
         assert!(all.contains(&fresh_old), "重扫必须捞回老目录里还在续聊的文件");
         assert!(!all.contains(&dead), "冷掉的老文件不该被重扫捞回来");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn frozen_mtime_files_are_adopted_on_first_full_scan_and_stay_tracked() {
+        // 新版 Codex Desktop 追加内容不更新 mtime（冻结在创建时刻）：
+        // 启动首轮要全量收编，之后已跟踪的文件每轮都跟，不能因 mtime 冷了被丢掉
+        let root = std::env::temp_dir().join(format!("agenthub-cx-frozen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        use chrono::Datelike;
+        let today = chrono::Local::now().date_naive();
+        let dir = root.join(format!("{:04}", today.year())).join(format!("{:02}", today.month())).join(format!("{:02}", today.day()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let frozen = dir.join("rollout-frozen-active.jsonl");
+        std::fs::write(&frozen, "line\n").unwrap();
+        let f = std::fs::File::options().write(true).open(&frozen).unwrap();
+        f.set_modified(SystemTime::now() - Duration::from_secs(60 * 86400)).unwrap();
+        drop(f);
+
+        let empty: HashMap<PathBuf, FileState> = HashMap::new();
+        // 未收编 + mtime 冷：常规扫描看不见
+        assert!(!recent_rollouts(&root, &empty).contains(&frozen));
+        assert!(!all_rollouts(&root, &empty, false).contains(&frozen));
+        // 启动首轮全量收编
+        assert!(all_rollouts(&root, &empty, true).contains(&frozen));
+
+        // 收编后（map 里有它）即使 mtime 一直冷也每轮都跟
+        let mut tracked: HashMap<PathBuf, FileState> = HashMap::new();
+        tracked.insert(frozen.clone(), FileState::new(None));
+        assert!(recent_rollouts(&root, &tracked).contains(&frozen), "已跟踪文件不能因 mtime 冷掉被丢");
+        assert!(all_rollouts(&root, &tracked, false).contains(&frozen));
 
         let _ = std::fs::remove_dir_all(&root);
     }
